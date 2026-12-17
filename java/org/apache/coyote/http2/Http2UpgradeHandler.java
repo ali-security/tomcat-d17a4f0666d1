@@ -1597,6 +1597,15 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
     }
 
 
+    String getSniHostName() {
+        return socketWrapper.getSniHostName();
+    }
+
+
+    boolean checkSni(String protocolHostName) {
+        return socketWrapper.getEndpoint().checkSni(getSniHostName(), protocolHostName);
+    }
+
     private class PingManager {
 
         protected boolean initiateDisabled = false;

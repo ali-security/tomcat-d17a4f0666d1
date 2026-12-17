@@ -311,6 +311,33 @@ public class TestMapper extends LoggingBaseTest {
         assertTrue(mappingData.redirectPath.isNull());
     }
 
+    /*
+     * A trailing period (an absolute host name) must map to the same host as
+     * the host name without it, and not to the default host.
+     */
+    @Test
+    public void testMapHostTrailingPeriod() throws Exception {
+        MessageBytes uri = MessageBytes.newInstance();
+        uri.setString("/foo/bar/blah/bobou/foo");
+        uri.toChars();
+        uri.getCharChunk().setLimit(-1);
+
+        MappingData mappingData = new MappingData();
+        MessageBytes host = MessageBytes.newInstance();
+        host.setString("iowejoiejfoiew.");
+        mapper.map(host, uri, null, mappingData);
+        assertEquals("blah7", mappingData.host.getName());
+        // The host name the request used is not changed
+        assertEquals("iowejoiejfoiew.", host.toString());
+
+        mappingData.recycle();
+        MessageBytes wildcard = MessageBytes.newInstance();
+        wildcard.setString("foo.net.");
+        mapper.map(wildcard, uri, null, mappingData);
+        assertEquals("blah16", mappingData.host.getName());
+    }
+
+
     @Test
     public void testAddRemoveContextVersion() throws Exception {
         final String hostName = "iowejoiejfoiew";

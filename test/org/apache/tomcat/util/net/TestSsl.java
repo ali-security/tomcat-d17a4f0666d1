@@ -22,12 +22,15 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.Reader;
+import java.net.Socket;
 
 import javax.net.ssl.HandshakeCompletedEvent;
 import javax.net.ssl.HandshakeCompletedListener;
+import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
+import javax.servlet.http.HttpServletResponse;
 
 import static org.junit.Assert.assertTrue;
 
@@ -35,12 +38,15 @@ import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Test;
 
+import static org.apache.catalina.startup.SimpleHttpClient.CRLF;
 import org.apache.catalina.Context;
 import org.apache.catalina.Wrapper;
+import org.apache.catalina.startup.SimpleHttpClient;
 import org.apache.catalina.startup.TesterServlet;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 import org.apache.tomcat.util.buf.ByteChunk;
+import org.apache.tomcat.util.net.SSLHostConfigCertificate.Type;
 import org.apache.tomcat.websocket.server.WsContextListener;
 
 /**
@@ -87,6 +93,151 @@ public class TestSsl extends TomcatBaseTest {
         ByteChunk res = getUrl("https://localhost:" + getPort() +
             "/examples/servlets/servlet/HelloWorldExample");
         assertTrue(res.toString().indexOf("<a href=\"../helloworld.html\">") > 0);
+    }
+
+
+    @Test
+    public void testSni() throws Exception {
+        System.setProperty("jsse.enableSNIExtension", "true");
+        TesterSupport.configureClientSsl();
+        SSLSocketFactory clientSSLSocketFactory = HttpsURLConnection.getDefaultSSLSocketFactory();
+        Tomcat tomcat = getTomcatInstance();
+        tomcat.getConnector().setProperty("strictSni", "true");
+
+        File appDir = new File(getBuildDirectory(), "webapps/examples");
+        Context ctxt  = tomcat.addWebapp(null, "/examples", appDir.getAbsolutePath());
+        ctxt.addApplicationListener(WsContextListener.class.getName());
+
+        TesterSupport.initSsl(tomcat);
+
+        // Add another config for localhost
+        addSslHostConfig(tomcat, "localhost");
+
+        // Add another config for www.example.org
+        addSslHostConfig(tomcat, SNI_HOST);
+
+        // Add another config for foobar.example.org
+        addSslHostConfig(tomcat, OTHER_HOST);
+
+        tomcat.start();
+
+        Client client = new Client();
+        client.setPort(getPort());
+
+        // Send SNI and it matches
+        doSniRequest(client, createSslSocket(clientSSLSocketFactory, SNI_HOST), SNI_HOST);
+        Assert.assertEquals(HttpServletResponse.SC_OK, client.getStatusCode());
+        Assert.assertTrue(client.getResponseBody().contains("<a href=\"../helloworld.html\">"));
+        client.disconnect();
+        client.reset();
+
+        // Send SNI and it does not match
+        doSniRequest(client, createSslSocket(clientSSLSocketFactory, SNI_HOST), OTHER_HOST);
+        Assert.assertEquals(HttpServletResponse.SC_BAD_REQUEST, client.getStatusCode());
+        client.disconnect();
+        client.reset();
+
+        // Send SNI and it does not match, port included in the host header
+        doSniRequest(client, createSslSocket(clientSSLSocketFactory, SNI_HOST),
+                OTHER_HOST + ":" + getPort());
+        Assert.assertEquals(HttpServletResponse.SC_BAD_REQUEST, client.getStatusCode());
+        client.disconnect();
+        client.reset();
+
+        // No SNI and the host header is not for the default config
+        doSniRequest(client, createSslSocket(clientSSLSocketFactory, null), OTHER_HOST);
+        Assert.assertEquals(HttpServletResponse.SC_BAD_REQUEST, client.getStatusCode());
+        client.disconnect();
+        client.reset();
+
+        // Send SNI and it does not match, but this goes to the default host which is the same one
+        tomcat.getConnector().setProperty("defaultSSLHostConfigName", SNI_HOST);
+        doSniRequest(client, createSslSocket(clientSSLSocketFactory, SNI_HOST), "something");
+        Assert.assertEquals(HttpServletResponse.SC_OK, client.getStatusCode());
+        client.disconnect();
+        client.reset();
+        tomcat.getConnector().setProperty("defaultSSLHostConfigName", "_default_");
+
+        tomcat.getConnector().setProperty("strictSni", "false");
+
+        // SNI is not verified
+        doSniRequest(client, createSslSocket(clientSSLSocketFactory, SNI_HOST), OTHER_HOST);
+        Assert.assertEquals(HttpServletResponse.SC_OK, client.getStatusCode());
+        client.disconnect();
+        client.reset();
+
+        tomcat.getConnector().setProperty("strictSni", "true");
+
+        // No SNI but this is the default config
+        tomcat.getConnector().setProperty("defaultSSLHostConfigName", "localhost");
+        Assert.assertEquals(HttpServletResponse.SC_OK,
+                getUrl("https://localhost:" + getPort() + "/examples/servlets/servlet/HelloWorldExample",
+                        new ByteChunk(), null));
+
+        // No SNI and this is not the default config
+        tomcat.getConnector().setProperty("defaultSSLHostConfigName", "_default_");
+        Assert.assertEquals(HttpServletResponse.SC_BAD_REQUEST,
+                getUrl("https://localhost:" + getPort() + "/examples/servlets/servlet/HelloWorldExample",
+                        new ByteChunk(), null));
+
+    }
+
+    private static final String SNI_HOST = "www.example.org";
+    private static final String OTHER_HOST = "foobar.example.org";
+
+    /*
+     * Java 7 has no API to set the SNI host name explicitly. The client sends
+     * the host name a TLS socket is layered with as SNI when that name is a
+     * fully qualified domain name (and never for [localhost]), so connect to
+     * localhost and layer the TLS socket over it using the SNI host name.
+     */
+    private SSLSocket createSslSocket(SSLSocketFactory factory, String sniHostName)
+            throws IOException {
+        Socket socket = new Socket("localhost", getPort());
+        return (SSLSocket) factory.createSocket(socket,
+                sniHostName == null ? "localhost" : sniHostName, getPort(), true);
+    }
+
+    private static void doSniRequest(Client client, SSLSocket sslSocket, String host)
+            throws Exception {
+        // @formatter:off
+        client.setRequest(new String[] {
+                "GET /examples/servlets/servlet/HelloWorldExample HTTP/1.1" + CRLF +
+                    "Host: " + host + CRLF +
+                    "Connection: Close" + CRLF +
+                    CRLF
+                });
+        // @formatter:on
+        client.connect(sslSocket);
+        client.processRequest(true);
+    }
+
+    private static void addSslHostConfig(Tomcat tomcat, String hostName) {
+        SSLHostConfig sslHostConfig = new SSLHostConfig();
+        SSLHostConfigCertificate certificate = new SSLHostConfigCertificate(sslHostConfig, Type.UNDEFINED);
+        sslHostConfig.addCertificate(certificate);
+        if (tomcat.getConnector().getProtocolHandlerClassName().contains("Apr")) {
+            // The APR/native connector only supports PEM encoded files
+            certificate.setCertificateFile(
+                    new File("test/org/apache/tomcat/util/net/localhost-cert.pem").getAbsolutePath());
+            certificate.setCertificateKeyFile(
+                    new File("test/org/apache/tomcat/util/net/localhost-key.pem").getAbsolutePath());
+        } else {
+            certificate.setCertificateKeystoreFile(
+                    new File("test/org/apache/tomcat/util/net/localhost.jks").getAbsolutePath());
+            certificate.setCertificateKeystorePassword("changeit");
+        }
+        sslHostConfig.setHostName(hostName);
+        tomcat.getConnector().addSslHostConfig(sslHostConfig);
+    }
+
+    private static final class Client extends SimpleHttpClient {
+
+        @Override
+        public boolean isResponseBodyOK() {
+            return true;
+        }
+
     }
 
 
