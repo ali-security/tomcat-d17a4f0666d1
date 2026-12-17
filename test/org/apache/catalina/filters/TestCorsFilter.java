@@ -68,6 +68,36 @@ public class TestCorsFilter {
     }
 
     /*
+     * Tests that the response to a simple CORS request indicates, via the Vary
+     * header, that it depends on the Origin of the request so that caches do
+     * not serve a response generated for one origin to another origin.
+     *
+     * @throws IOException
+     * @throws ServletException
+     */
+    @Test
+    public void testDoFilterSimpleVaryOrigin() throws IOException, ServletException {
+        String[] origins = new String[] { TesterFilterConfigs.HTTPS_WWW_APACHE_ORG,
+                TesterFilterConfigs.HTTP_TOMCAT_APACHE_ORG };
+        for (String origin : origins) {
+            TesterHttpServletRequest request = new TesterHttpServletRequest();
+            request.setHeader(CorsFilter.REQUEST_HEADER_ORIGIN, origin);
+            request.setMethod("GET");
+            TesterHttpServletResponse response = new TesterHttpServletResponse();
+
+            CorsFilter corsFilter = new CorsFilter();
+            corsFilter.init(TesterFilterConfigs.getSpecificOriginFilterConfig());
+            corsFilter.doFilter(request, response, filterChain);
+
+            Assert.assertEquals(origin, response.getHeader(
+                    CorsFilter.RESPONSE_HEADER_ACCESS_CONTROL_ALLOW_ORIGIN));
+            Assert.assertEquals(CorsFilter.REQUEST_HEADER_ORIGIN,
+                    response.getHeader(CorsFilter.REQUEST_HEADER_VARY));
+            Assert.assertEquals("Vary", CorsFilter.REQUEST_HEADER_VARY);
+        }
+    }
+
+    /*
      * Tests if a POST request is treated as simple request.
      *
      * @See http://www.w3.org/TR/cors/#simple-method
