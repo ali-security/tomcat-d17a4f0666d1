@@ -21,6 +21,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashMap;
@@ -29,6 +31,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
 
+import javax.servlet.ServletException;
+import javax.servlet.http.HttpServlet;
+import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import static org.junit.Assert.assertEquals;
@@ -47,6 +52,7 @@ import org.apache.catalina.startup.SimpleHttpClient;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 import org.apache.tomcat.util.buf.ByteChunk;
+import org.apache.tomcat.util.descriptor.web.ErrorPage;
 import org.apache.tomcat.websocket.server.WsContextListener;
 
 public class TestDefaultServlet extends TomcatBaseTest {
@@ -565,6 +571,97 @@ public class TestDefaultServlet extends TomcatBaseTest {
         client.processRequest();
         assertTrue(client.isResponse404());
     }
+
+    /*
+     * A custom error page served by the DefaultServlet must be processed as a
+     * GET request whatever the HTTP method of the original request that
+     * triggered the error. It must not be possible to use the method of the
+     * original request to modify or delete the error page resource or to
+     * replace the error page response with something else.
+     */
+    @Test
+    public void testCustomErrorPageNonGetMethodReadOnly() throws Exception {
+        doTestCustomErrorPageNonGetMethod(true);
+    }
+
+
+    @Test
+    public void testCustomErrorPageNonGetMethodReadWrite() throws Exception {
+        doTestCustomErrorPageNonGetMethod(false);
+    }
+
+
+    private void doTestCustomErrorPageNonGetMethod(boolean readOnly) throws Exception {
+        final String errorPageContent = "It is 500.html";
+
+        File appDir = new File(getTemporaryDirectory(), "MyApp");
+        addDeleteOnTearDown(appDir);
+        if (!appDir.mkdirs() && !appDir.isDirectory()) {
+            fail("Unable to create directory [" + appDir + "]");
+        }
+
+        File error500 = new File(appDir, "500.html");
+        try (FileOutputStream fos = new FileOutputStream(error500);
+                Writer w = new OutputStreamWriter(fos, "ISO-8859-1")) {
+            w.write(errorPageContent);
+        }
+
+        Tomcat tomcat = getTomcatInstance();
+        Context ctxt = tomcat.addContext("", appDir.getAbsolutePath());
+
+        Wrapper defaultServlet = Tomcat.addServlet(ctxt, "default",
+                DefaultServlet.class.getName());
+        defaultServlet.addInitParameter("readonly", Boolean.toString(readOnly));
+        ctxt.addServletMappingDecoded("/", "default");
+
+        Tomcat.addServlet(ctxt, "sendError", new SendErrorServlet());
+        ctxt.addServletMappingDecoded("/error", "sendError");
+
+        ErrorPage errorPage = new ErrorPage();
+        errorPage.setErrorCode(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+        errorPage.setLocation("/500.html");
+        ctxt.addErrorPage(errorPage);
+
+        tomcat.start();
+
+        // Disable caching so any change to the error page is visible
+        ctxt.getResources().setCachingAllowed(false);
+
+        TestCustomErrorClient client =
+                new TestCustomErrorClient(tomcat.getConnector().getLocalPort());
+
+        String body = "Replaced content";
+        for (String method : new String[] { "GET", "POST", "PUT", "DELETE", "OPTIONS" }) {
+            client.reset();
+            client.setRequest(new String[] {
+                    method + " /error HTTP/1.0" + CRLF +
+                    "Content-Length: " + body.length() + CRLF +
+                    CRLF +
+                    body });
+            client.connect();
+            client.processRequest();
+            assertTrue(method + " " + client.getResponseLine(), client.isResponse500());
+            assertEquals(method, errorPageContent, client.getResponseBody());
+
+            // The error page must not have been modified
+            assertTrue(method, error500.isFile());
+            assertEquals(method, errorPageContent, new String(
+                    Files.readAllBytes(error500.toPath()), StandardCharsets.ISO_8859_1));
+        }
+    }
+
+
+    private static class SendErrorServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected void service(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            resp.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+        }
+    }
+
 
     /*
      * Verifies that the same Content-Length is returned for both GET and HEAD

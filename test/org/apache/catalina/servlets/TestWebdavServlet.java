@@ -18,9 +18,14 @@ package org.apache.catalina.servlets;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.List;
 import java.util.Map;
 
+import javax.servlet.ServletException;
+import javax.servlet.http.HttpServlet;
+import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import static org.junit.Assert.assertEquals;
@@ -34,6 +39,7 @@ import org.apache.catalina.startup.SimpleHttpClient;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 import org.apache.tomcat.util.buf.ByteChunk;
+import org.apache.tomcat.util.descriptor.web.ErrorPage;
 import org.apache.tomcat.websocket.server.WsContextListener;
 
 public class TestWebdavServlet extends TomcatBaseTest {
@@ -242,6 +248,85 @@ public class TestWebdavServlet extends TomcatBaseTest {
         client.connect();
         client.processRequest(true);
         Assert.assertEquals(WebdavStatus.SC_REQUEST_TOO_LONG, client.getStatusCode());
+    }
+
+
+    /*
+     * A custom error page served by the WebdavServlet must be processed as a
+     * GET request whatever the HTTP method of the original request that
+     * triggered the error. It must not be possible to use the method of the
+     * original request to modify, move or delete the error page resource or to
+     * replace the error page response with something else.
+     */
+    @Test
+    public void testCustomErrorPageNonGetMethod() throws Exception {
+        final String errorPageContent = "It is 500.html";
+
+        File appDir = new File(getTemporaryDirectory(), "webdav-error");
+        addDeleteOnTearDown(appDir);
+        Assert.assertTrue(appDir.mkdirs() || appDir.isDirectory());
+
+        File error500 = new File(appDir, "500.html");
+        Files.write(error500.toPath(), errorPageContent.getBytes(StandardCharsets.ISO_8859_1));
+        File moved = new File(appDir, "moved.html");
+
+        Tomcat tomcat = getTomcatInstance();
+        Context ctxt = tomcat.addContext("", appDir.getAbsolutePath());
+
+        Wrapper webdavServlet = Tomcat.addServlet(ctxt, "webdav", new WebdavServlet());
+        webdavServlet.addInitParameter("readonly", "false");
+        ctxt.addServletMappingDecoded("/*", "webdav");
+
+        Tomcat.addServlet(ctxt, "sendError", new SendErrorServlet());
+        ctxt.addServletMappingDecoded("/error", "sendError");
+
+        ErrorPage errorPage = new ErrorPage();
+        errorPage.setErrorCode(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+        errorPage.setLocation("/500.html");
+        ctxt.addErrorPage(errorPage);
+
+        tomcat.start();
+
+        // Disable caching so any change to the error page is visible
+        ctxt.getResources().setCachingAllowed(false);
+
+        Client client = new Client();
+        client.setPort(getPort());
+
+        String body = "Replaced content";
+        String[] methods = new String[] { "GET", "PUT", "DELETE", "PROPFIND", "PROPPATCH",
+                "MKCOL", "COPY", "MOVE", "LOCK", "UNLOCK" };
+        for (String method : methods) {
+            client.reset();
+            client.setRequest(new String[] {
+                    method + " /error HTTP/1.0" + CRLF +
+                    "Destination: http://localhost:" + getPort() + "/moved.html" + CRLF +
+                    "Content-Length: " + body.length() + CRLF +
+                    CRLF +
+                    body });
+            client.connect();
+            client.processRequest(true);
+            Assert.assertTrue(method + " " + client.getResponseLine(), client.isResponse500());
+            Assert.assertEquals(method, errorPageContent, client.getResponseBody());
+
+            // The error page must not have been modified, moved or copied
+            Assert.assertTrue(method, error500.isFile());
+            Assert.assertEquals(method, errorPageContent, new String(
+                    Files.readAllBytes(error500.toPath()), StandardCharsets.ISO_8859_1));
+            Assert.assertFalse(method, moved.exists());
+        }
+    }
+
+
+    private static class SendErrorServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected void service(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            resp.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+        }
     }
 
 
