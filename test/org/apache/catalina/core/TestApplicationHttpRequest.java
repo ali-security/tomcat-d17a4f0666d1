@@ -18,6 +18,9 @@ package org.apache.catalina.core;
 
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -31,6 +34,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import org.apache.catalina.Context;
+import org.apache.catalina.session.StandardSession;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 import org.apache.tomcat.util.ExceptionUtils;
@@ -352,6 +356,53 @@ public class TestApplicationHttpRequest extends TomcatBaseTest {
             } else {
                 pw.print("OK");
             }
+        }
+    }
+
+
+    @Test
+    public void testRecycleWithFailingSessionEndAccess() {
+        // A bare connector Request has no Context in this version and NPEs
+        // when the wrapper reads the path elements, so wrap a minimal request
+        HttpServletRequest wrapped = (HttpServletRequest) Proxy.newProxyInstance(
+                TestApplicationHttpRequest.class.getClassLoader(),
+                new Class<?>[] { HttpServletRequest.class },
+                new InvocationHandler() {
+                    @Override
+                    public Object invoke(Object proxy, Method method, Object[] args) {
+                        return null;
+                    }
+                });
+
+        ApplicationHttpRequest request = new ApplicationHttpRequest(
+                wrapped, new StandardContext(), false);
+
+        EndAccessFailSession session = new EndAccessFailSession();
+        request.session = session;
+
+        // A failure to end access to the session must not escape from
+        // recycle() as that would prevent the remainder of the dispatch clean
+        // up from completing
+        request.recycle();
+
+        Assert.assertTrue(session.endAccessCalled);
+    }
+
+
+    private static class EndAccessFailSession extends StandardSession {
+
+        private static final long serialVersionUID = 1L;
+
+        private volatile boolean endAccessCalled = false;
+
+        EndAccessFailSession() {
+            super(null);
+        }
+
+        @Override
+        public void endAccess() {
+            endAccessCalled = true;
+            throw new IllegalStateException("Session end access failure");
         }
     }
 }
