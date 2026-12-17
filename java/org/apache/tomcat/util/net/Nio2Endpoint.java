@@ -359,6 +359,9 @@ public class Nio2Endpoint extends AbstractJsseEndpoint<Nio2Channel> {
                     countDownConnection();
                     socket.getSocket().close(true);
                 }
+                // The channel may be recycled and re-used for a new connection
+                // so track the closure on the wrapper
+                ((Nio2SocketWrapper) socket).closed = true;
             }
         } catch (Throwable e) {
             ExceptionUtils.handleThrowable(e);
@@ -497,6 +500,7 @@ public class Nio2Endpoint extends AbstractJsseEndpoint<Nio2Channel> {
         private final Semaphore writePending = new Semaphore(1);
         private boolean writeInterest = false; // Guarded by writeCompletionHandler
         private boolean writeNotify = false;
+        private volatile boolean closed = false;
 
         private CompletionHandler<Integer, SocketWrapperBase<Nio2Channel>> awaitBytesHandler
                 = new CompletionHandler<Integer, SocketWrapperBase<Nio2Channel>>() {
@@ -922,7 +926,7 @@ public class Nio2Endpoint extends AbstractJsseEndpoint<Nio2Channel> {
 
         @Override
         public boolean isClosed() {
-            return !getSocket().isOpen();
+            return closed || !getSocket().isOpen();
         }
 
 
