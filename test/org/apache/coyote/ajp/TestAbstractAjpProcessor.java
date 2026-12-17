@@ -19,6 +19,7 @@ package org.apache.coyote.ajp;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
+import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -33,13 +34,27 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.junit.Assert;
+import org.junit.Before;
 import org.junit.Test;
 
 import org.apache.catalina.Context;
+import org.apache.catalina.LifecycleState;
+import org.apache.catalina.connector.Connector;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 
 public class TestAbstractAjpProcessor extends TomcatBaseTest {
+
+    @Before
+    @Override
+    public void setUp() throws Exception {
+        super.setUp();
+
+        Connector c = getTomcatInstance().getConnector();
+        c.setProperty("secretRequired", "false");
+        c.setProperty("allowedRequestAttributesPattern", "MYATTRIBUTE.*");
+    }
+
 
     @Override
     protected String getProtocol() {
@@ -545,6 +560,68 @@ public class TestAbstractAjpProcessor extends TomcatBaseTest {
         validateResponseEnd(ajpClient.readMessage(), true);
 
         ajpClient.disconnect();
+    }
+
+    @Test
+    public void testArbitraryAttributeRejected() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+        tomcat.start();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        Tomcat.addServlet(ctx, "helloWorld", new HelloWorldServlet());
+        ctx.addServletMappingDecoded("/", "helloWorld");
+
+        SimpleAjpClient ajpClient = new SimpleAjpClient();
+
+        ajpClient.setPort(getPort());
+
+        ajpClient.connect();
+        validateCpong(ajpClient.cping());
+
+        // Attribute that does not match allowedRequestAttributesPattern
+        TesterAjpMessage forwardMessage = ajpClient.createForwardMessage();
+        forwardMessage.addAttribute("javax.servlet.include.request_uri", "/WEB-INF/web.xml");
+        forwardMessage.end();
+
+        TesterAjpMessage responseHeaders = ajpClient.sendMessage(forwardMessage);
+        validateResponseHeaders(responseHeaders, 403, "403");
+        validateResponseEnd(ajpClient.readMessage(), false);
+
+        ajpClient.connect();
+        validateCpong(ajpClient.cping());
+
+        // Attribute that matches allowedRequestAttributesPattern
+        forwardMessage = ajpClient.createForwardMessage();
+        forwardMessage.addAttribute("MYATTRIBUTE", "MYATTRIBUTE-VALUE");
+        forwardMessage.end();
+
+        responseHeaders = ajpClient.sendMessage(forwardMessage);
+        validateResponseHeaders(responseHeaders, 200, "200");
+        TesterAjpMessage responseBody = ajpClient.readMessage();
+        validateResponseBody(responseBody, HelloWorldServlet.RESPONSE_TEXT);
+        validateResponseEnd(ajpClient.readMessage(), true);
+
+        ajpClient.disconnect();
+    }
+
+    @Test
+    public void testSecretRequiredWithoutSecretFailsToStart() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+        tomcat.getConnector().setProperty("secretRequired", "true");
+        tomcat.start();
+
+        Assert.assertEquals("AJP connector must not start without a secret",
+                LifecycleState.FAILED, tomcat.getConnector().getState());
+    }
+
+    @Test
+    public void testDefaultAddressIsLoopback() throws Exception {
+        Assert.assertEquals("AJP connector must listen on loopback by default",
+                InetAddress.getLoopbackAddress(), new AjpNioProtocol().getAddress());
+        Assert.assertEquals("AJP connector must require a secret by default",
+                Boolean.TRUE, Boolean.valueOf(new AjpNioProtocol().getSecretRequired()));
     }
 
     @Test
